@@ -14,11 +14,11 @@ CFILES += genuuid.c
 CFILES += io.c
 CFILES += logfile.c
 CFILES += rcfile.c
-CFILES += selftest.c
 CFILES += sessvar.c
 CFILES += strings.c
 CFILES += suuid.c
 CFILES += tag.c
+CFILES += tests.c
 CFILES += uuid.c
 CFLAGS  =
 CFLAGS += $$($(IS_DEV) && echo -O0 || echo -O2)
@@ -89,7 +89,7 @@ LDFLAGS += $$(test -n "$(PROF)" && echo -n "-pg")
 LIBS  =
 LIBS += $$(test -n "$(GCOV)" && echo "-lgcov --coverage")
 LONGLINES_ALLOWED  =
-LONGLINES_ALLOWED += -e selftest.c
+LONGLINES_ALLOWED += -e tests.c
 LONGLINES_FILES  =
 LONGLINES_FILES += $$(echo $(CFILES) | fmt -1 | grep -vF $(LONGLINES_ALLOWED))
 LONGLINES_FILES += $(HFILES)
@@ -106,11 +106,11 @@ OBJS += genuuid.o
 OBJS += io.o
 OBJS += logfile.o
 OBJS += rcfile.o
-OBJS += selftest.o
 OBJS += sessvar.o
 OBJS += strings.o
 OBJS += suuid.o
 OBJS += tag.o
+OBJS += tests.o
 OBJS += uuid.o
 PDFFILE = $(EXEC).pdf
 TESTLOCKDIR = testlockdir
@@ -195,9 +195,6 @@ logfile.o: logfile.c $(DEPS)
 rcfile.o: rcfile.c $(DEPS)
 	$(CC) $(CFLAGS) rcfile.c
 
-selftest.o: selftest.c $(DEPS)
-	$(CC) $(CFLAGS) selftest.c
-
 sessvar.o: sessvar.c $(DEPS)
 	$(CC) $(CFLAGS) sessvar.c
 
@@ -209,6 +206,9 @@ tag.o: tag.c $(DEPS)
 
 tags: $(CFILES) $(HFILES)
 	ctags $(CFILES) $(HFILES)
+
+tests.o: tests.c $(DEPS)
+	$(CC) $(CFLAGS) tests.c
 
 uuid.o: uuid.c $(DEPS)
 	$(CC) $(CFLAGS) uuid.c
@@ -342,12 +342,12 @@ testsrc:
 	@$(MAKE) -s longlines
 	@echo Check for duplicated test descriptions
 	@$(MAKE) -s dupdesc
-	@echo "Count #define and #undef in selftest.c"
-	@(grep '^#define' selftest.c | wc -l; \
-	  grep '^#undef' selftest.c | wc -l) | uniq | fmt \
+	@echo "Count #define and #undef in tests.c"
+	@(grep '^#define' tests.c | wc -l; \
+	  grep '^#undef' tests.c | wc -l) | uniq | fmt \
 	  | grep ' ' | grep --color=always . && exit 1 || true
-	@echo "Search for failed() in selftest.c"
-	@grep -n '\<failed(' --color=always selftest.c && exit 1 || true
+	@echo "Search for failed() in tests.c"
+	@grep -n '\<failed(' --color=always tests.c && exit 1 || true
 
 .PHONY: tlok
 tlok:

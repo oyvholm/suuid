@@ -1,5 +1,5 @@
 /*
- * selftest.c
+ * tests.c
  * File ID: ee49f58e-9f61-11e6-b9e0-e6436a218c69
  *
  * (C)opyleft 2016- Øyvind A. Holm <sunny@sunbase.org>
@@ -1398,7 +1398,7 @@ static void cleanup_tempdir(const int linenum)
                  Function tests, no temporary directory needed
 ******************************************************************************/
 
-                             /*** selftest.c ***/
+                               /*** tests.c ***/
 
 /*
  * test_ok_macros() - Tests the OK_*() macros. Returns nothing.
@@ -5105,7 +5105,7 @@ static void test_functions(const struct Options *o)
 
 	diag("Test selftest routines");
 
-	/* selftest.c */
+	/* tests.c */
 	test_diag();
 	test_gotexp_output();
 	test_valgrind_lines();
