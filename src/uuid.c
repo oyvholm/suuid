@@ -391,7 +391,21 @@ char *uuid_date(char *dest, const char *uuid)
 	val = strtoull(hexbuf, NULL, 16);
 	nano = val % 10000000ULL;
 	timeval = (time_t)((val / 10000000ULL) - EPOCH_DIFF);
+	check_errno;
 	tm = gmtime(&timeval);
+	if (!tm) {
+		myerror("gmtime() failed"); /* gncov */
+		return NULL; /* gncov */
+	}
+	if (errno == ENOENT) {
+		/*
+		 * glibc sets errno to ENOENT in gmtime() if /etc/localtime or 
+		 * other timezone files don't exist. Clean up errno if that's 
+		 * the case.
+		 */
+		errno = 0; /* Gncov */
+	}
+	check_errno;
 
 	memset(dest, 0, DATE_LENGTH + 1);
 	strftime(dest, DATE_LENGTH, "%Y-%m-%dT%H:%M:%S", tm);
