@@ -276,7 +276,7 @@ gncov-refresh:
 
 .PHONY: gncov-remove
 gncov-remove:
-	perl -pi -e 's, /\* gncov \*/,,gi;' $(CFILES)
+	perl -pi -e 's, /\* gncov \*/,,g;' $(CFILES)
 
 .PHONY: html
 html: $(HTMLFILE)
