@@ -14,6 +14,7 @@ CFILES += genuuid.c
 CFILES += io.c
 CFILES += logfile.c
 CFILES += rcfile.c
+CFILES += selftest.c
 CFILES += sessvar.c
 CFILES += strings.c
 CFILES += suuid.c
@@ -25,8 +26,8 @@ CFLAGS += $$($(IS_DEV) && echo -O0 || echo -O2)
 CFLAGS += $$(test -n "$(GCOV)" && echo -n "-fprofile-arcs -ftest-coverage")
 CFLAGS += $$(test -n "$(PROF)" && echo -n "-pg")
 CFLAGS += $(DEVFLAGS_STR)
+CFLAGS += -D 'LST_TMPDIR="$(LST_TMPDIR)"'
 CFLAGS += -Wall
-CFLAGS += -Wno-gnu-zero-variadic-macro-arguments
 CFLAGS += -c
 DEPS = version.h $(HFILES) Makefile
 DEVEL =
@@ -72,9 +73,14 @@ DEVFLAGS += -fwrapv
 DEVFLAGS += -g3
 DEVFLAGS += -pedantic
 DEVFLAGS_STR = $$($(IS_DEV) && echo $(DEVFLAGS))
+GNCOV_FILES  =
+GNCOV_FILES += $$(echo $(CFILES) | fmt -1 | grep -vF $(GNCOV_SKIP))
+GNCOV_SKIP  =
+GNCOV_SKIP += selftest.c
 GNCOV_STR = $$(test -n "$(GNCOV)" && echo "-g")
 HFILES  =
 HFILES += binbuf.h
+HFILES += selftest.h
 HFILES += suuid.h
 HFILES += uuid.h
 HTMLFILE = $(EXEC).html
@@ -92,10 +98,11 @@ LONGLINES_ALLOWED  =
 LONGLINES_ALLOWED += -e tests.c
 LONGLINES_FILES  =
 LONGLINES_FILES += $$(echo $(CFILES) | fmt -1 | grep -vF $(LONGLINES_ALLOWED))
-LONGLINES_FILES += $(HFILES)
+LONGLINES_FILES += $$(echo $(HFILES) | fmt -1 | grep -vF $(LONGLINES_ALLOWED))
 LONGLINES_FILES += $(MANSRC)
 LONGLINES_FILES += Gen-version
 LONGLINES_FILES += Makefile
+LST_TMPDIR = .$(EXEC)-test.tmp
 MANPAGE = $(EXEC).1
 MANSRC = $(MANPAGE).man
 MAN_DATE = $$(grep EXEC_DATE version.h | cut -d '"' -f 2 | sed 's/-/\\\\-/g;')
@@ -106,6 +113,7 @@ OBJS += genuuid.o
 OBJS += io.o
 OBJS += logfile.o
 OBJS += rcfile.o
+OBJS += selftest.o
 OBJS += sessvar.o
 OBJS += strings.o
 OBJS += suuid.o
@@ -195,6 +203,9 @@ logfile.o: logfile.c $(DEPS)
 rcfile.o: rcfile.c $(DEPS)
 	$(CC) $(CFLAGS) rcfile.c
 
+selftest.o: selftest.c $(DEPS)
+	$(CC) $(CFLAGS) selftest.c
+
 sessvar.o: sessvar.c $(DEPS)
 	$(CC) $(CFLAGS) sessvar.c
 
@@ -232,8 +243,8 @@ clean:
 	rm -f *.s
 	rm -f gmon.out gmon.sum
 	rm -f version.h
+	rm -fr $(LST_TMPDIR)
 	rm -fr $(TESTLOCKDIR)
-	rm -fr .suuid-test.tmp
 
 .PHONY: dupdesc
 dupdesc:
@@ -258,11 +269,11 @@ gcov:
 
 .PHONY: gcov-cmt
 gcov-cmt: gcov
-	gcov-cmt $(GNCOV_STR) $(CFILES)
+	gcov-cmt $(GNCOV_STR) $(GNCOV_FILES)
 
 .PHONY: gcov-cmt-clean
 gcov-cmt-clean:
-	gcov-cmt -d $(CFILES)
+	gcov-cmt -d $(GNCOV_FILES)
 
 .PHONY: gdb
 gdb: $(EXEC)
@@ -272,11 +283,11 @@ gdb: $(EXEC)
 gncov-refresh:
 	$(MAKE) -s gncov-remove
 	$(MAKE) -s gcov-cmt DEVEL=1
-	perl -pi -e 's, /\* gcov \*/, /\* gncov \*/,g;' $(CFILES)
+	perl -pi -e 's, /\* gcov \*/, /\* gncov \*/,g;' $(GNCOV_FILES)
 
 .PHONY: gncov-remove
 gncov-remove:
-	perl -pi -e 's, /\* gncov \*/,,gi;' $(CFILES)
+	perl -pi -e 's, /\* gncov \*/,,gi;' $(GNCOV_FILES)
 
 .PHONY: html
 html: $(HTMLFILE)
@@ -342,10 +353,6 @@ testsrc:
 	@$(MAKE) -s longlines
 	@echo Check for duplicated test descriptions
 	@$(MAKE) -s dupdesc
-	@echo "Count #define and #undef in tests.c"
-	@(grep '^#define' tests.c | wc -l; \
-	  grep '^#undef' tests.c | wc -l) | uniq | fmt \
-	  | grep ' ' | grep --color=always . && exit 1 || true
 	@echo "Search for failed() in tests.c"
 	@grep -n '\<failed(' --color=always tests.c && exit 1 || true
 

@@ -44,30 +44,4 @@ void binbuf_free(struct binbuf *sb)
 	binbuf_init(sb);
 }
 
-/*
- * bb_allocstr() - binbuf version of allocstr(), i.e., stores a binbuf string 
- * in `dest` by providing printf()-like arguments. Returns `dest->buf`, or NULL 
- * if allocation failed.
- */
-
-char *bb_allocstr(struct binbuf *dest, const char *format, ...)
-{
-	va_list ap;
-	char *p;
-
-	assert(dest);
-	assert(format);
-
-	va_start(ap, format);
-	p = allocstr_va(format, ap);
-	va_end(ap);
-	if (!p)
-		return NULL; /* gncov */
-	dest->buf = p;
-	dest->len = strlen(dest->buf);
-	dest->alloc = dest->len + 1;
-
-	return dest->buf;
-}
-
 /* vim: set ts=8 sw=8 sts=8 noet fo+=w tw=79 fenc=UTF-8 : */
