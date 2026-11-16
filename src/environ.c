@@ -222,14 +222,12 @@ cleanup:
 
 /*
  * getpath() - Return pointer to allocated string with full path to current 
- * directory, or NULL if error. Use free() on the pointer when it's not needed 
- * anymore.
+ * directory, or NULL if error.
  */
 
 char *getpath(void)
 {
 	char *retval;
-	char *p;
 	size_t size = BUFSIZ;
 
 	retval = malloc(size);
@@ -237,26 +235,24 @@ char *getpath(void)
 		failed("malloc()"); /* gncov */
 		return NULL; /* gncov */
 	}
-	for (p = getcwd(retval, size); !p;) {
-		size += BUFSIZ; /* gncov */
-		retval = realloc(retval, size); /* gncov */
-		if (!retval) { /* gncov */
-			myerror("%s(): Could not" /* gncov */
-			        " reallocate %zu bytes", __func__, size);
-			return NULL; /* gncov */
-		}
-		p = getcwd(retval, size); /* gncov */
-		if (!p && errno != ERANGE) { /* gncov */
-			/*
-			 * Avoid infinite loop in case there's another getcwd() 
-			 * problem that's not fixable by just allocating more 
-			 * memory.
-			 */
+
+	while (!getcwd(retval, size)) {
+		char *tmp;
+		if (errno != ERANGE) { /* gncov */
 			myerror("%s(): Cannot get current" /* gncov */
 			        " directory", __func__);
 			free(retval); /* gncov */
 			return NULL; /* gncov */
 		}
+		size *= 2; /* gncov */
+		tmp = realloc(retval, size); /* gncov */
+		if (!tmp) { /* gncov */
+			myerror("%s(): Could not reallocate" /* gncov */
+			        " %zu bytes", __func__, size);
+			free(retval); /* gncov */
+			return NULL; /* gncov */
+		}
+		retval = tmp; /* gncov */
 	}
 
 	return retval;

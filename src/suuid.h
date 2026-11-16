@@ -51,6 +51,7 @@
 #include <unistd.h>
 
 #include "binbuf.h"
+#include "selftest.h"
 #include "uuid.h"
 
 #if 1
@@ -159,13 +160,6 @@ struct Options {
 	char *whereto;
 };
 
-struct streams {
-	struct binbuf in;
-	struct binbuf out;
-	struct binbuf err;
-	int ret;
-};
-
 struct uuid_result {
 	unsigned long count;
 	char lastuuid[UUID_LENGTH + 1];
@@ -177,12 +171,12 @@ struct uuid_result {
  */
 
 /* suuid.c */
+extern char *progname;
 struct Options opt_struct(void);
 int msg(const int verbose, const char *format, ...);
 const char *std_strerror(const int errnum);
 int myerror(const char *format, ...);
 void init_opt(struct Options *dest);
-void set_opt_valgrind(bool b);
 
 /* environ.c */
 char *get_editor(void);
@@ -201,14 +195,9 @@ int fill_entry_struct(struct Entry *entry, const struct Rc *rc,
 struct uuid_result create_and_log_uuids(const struct Options *opt);
 
 /* io.c */
-bool file_exists(const char *s);
-void streams_init(struct streams *dest);
-void streams_free(struct streams *dest);
 char *read_from_fp(FILE *fp, struct binbuf *dest);
-const char *create_file(const char *file, const char *txt);
 char *read_from_file(const char *fname);
 char *read_from_editor(const char *editor);
-int streams_exec(const struct Options *o, struct streams *dest, char *cmd[]);
 
 /* logfile.c */
 bool valid_xml_chars(const char *s);
@@ -227,9 +216,6 @@ char *get_rcfilename(const struct Options *opt);
 char *has_key(const char *line, const char *keyword);
 int read_rcfile(const char *rcfile, struct Rc *rc);
 
-/* selftest.c */
-int opt_selftest(char *execname, const struct Options *o);
-
 /* sessvar.c */
 int get_sess_info(struct Entry *entry);
 void free_sess(struct Entry *entry);
@@ -238,10 +224,6 @@ int run_session(const struct Options *orig_opt,
 
 /* strings.c */
 char *mystrdup(const char *s);
-char *allocstr_va(const char *format, va_list ap);
-char *allocstr(const char *format, ...);
-size_t count_substr(const char *s, const char *substr);
-char *str_replace(const char *s, const char *s1, const char *s2);
 #if defined(UNUSED)
 char *squeeze_chars(char *s, const char *chars);
 #endif
@@ -255,6 +237,9 @@ void rewind_tag(void);
 char *get_next_tag(const struct Entry *entry);
 int store_tag(struct Entry *entry, const char *arg);
 void free_tags(struct Entry *entry);
+
+/* tests.c */
+int opt_selftest(char *execname, const struct Options *o);
 
 #endif /* ifndef _SUUID_H */
 
