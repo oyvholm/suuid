@@ -2,7 +2,7 @@
  * selftest.h
  * File ID: 8ae1ff72-4d86-11f1-a201-83850402c3ce
  *
- * Library version: 0.1.0+0.git-9fab35005016 (2026-10-23)
+ * Library version: 0.1.0+4.git-7d19a073db34 (2026-12-25)
  *
  * Available from:
  *
@@ -44,8 +44,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#define LST_VERSION  "0.1.0+0.git-9fab35005016"
-#define LST_DATE  "2026-10-23"
+#define LST_VERSION  "0.1.0+4.git-7d19a073db34"
+#define LST_DATE  "2026-12-25"
 
 /*
  * Main test macros, meant to be a human-friendly frontend against lst_ok(). 
@@ -271,6 +271,7 @@ struct lst_streams {
 extern bool lst_use_valgrind;
 extern char *lst_execname;
 extern int lst_testnum;
+extern const char *lst_todo;
 void lst_binbuf_init(struct lst_binbuf *sb);
 void lst_binbuf_free(struct lst_binbuf *sb);
 char *lst_binbuf_cpy(struct lst_binbuf *dest, const struct lst_binbuf *src);
@@ -310,6 +311,7 @@ void verify_output_files_func(const char *file, const int linenum,
                               const char *exp_stdout, const char *exp_stderr);
 void lst_cleanup_tempdir(const char *file, const int linenum);
 int selftest_failcount(void);
+int selftest_todo_passcount(void);
 int print_selftest_footer(void);
 char *get_execname(const char *ename);
 void test_selftest_funcs(void);

@@ -2,7 +2,7 @@
  * selftest.c
  * File ID: 9c088252-4a58-11f1-bac1-83850402c3ce
  *
- * Library version: 0.1.0+0.git-9fab35005016 (2026-10-23)
+ * Library version: 0.1.0+4.git-7d19a073db34 (2026-12-25)
  *
  * Available from:
  *
@@ -35,7 +35,9 @@
 bool lst_use_valgrind = false;
 char *lst_execname;
 int lst_testnum = 0;
+const char *lst_todo = NULL;
 static int failcount = 0;
+static int todo_passcount = 0;
 
 static const char *stderr_file = LST_TMPDIR "/stderr.txt";
 static const char *stdout_file = LST_TMPDIR "/stdout.txt";
@@ -646,9 +648,135 @@ void lst_bail_out(const char *msg, ...) /* gncov */
 }
 
 /*
+ * tap_escape() - Returns an allocated copy of `s` for use in a TAP description 
+ * or TODO reason. Escapes `\` as `\\`, newline as `\n`, TAB as `\t`, CR as 
+ * `\r`, and `#` as `\#`. Other bytes below U+0020 and DEL (0x7f) become `\xHH` 
+ * with two lowercase hex digits. Bytes 0x80-0xff are left unchanged. The scan 
+ * is by byte value, not locale. Returns NULL on error.
+ */
+
+static char *tap_escape(const char *s)
+{
+	static const char hex[] = "0123456789abcdef";
+	size_t len, i, j;
+	char *buf;
+	unsigned char c;
+
+	assert(s);
+
+	len = strlen(s);
+	buf = malloc(len * 4 + 1);
+	if (!buf)
+		return NULL; /* gncov */
+
+	for (i = 0, j = 0; i < len; i++) {
+		c = (unsigned char)s[i];
+		if (c == '\\') {
+			buf[j++] = '\\';
+			buf[j++] = '\\';
+		} else if (c == '\n') {
+			buf[j++] = '\\';
+			buf[j++] = 'n';
+		} else if (c == '\t') {
+			buf[j++] = '\\';
+			buf[j++] = 't';
+		} else if (c == '\r') {
+			buf[j++] = '\\';
+			buf[j++] = 'r';
+		} else if (c == '#') {
+			buf[j++] = '\\';
+			buf[j++] = '#';
+		} else if (c < 0x20 || c == 0x7f) {
+			buf[j++] = '\\';
+			buf[j++] = 'x';
+			buf[j++] = hex[c >> 4];
+			buf[j++] = hex[c & 0xf];
+		} else {
+			buf[j++] = (char)c;
+		}
+	}
+	buf[j] = '\0';
+
+	return buf;
+}
+
+/*
+ * keyword_at() - Returns 1 if the string `s` starts with the keyword `kw` 
+ * (lowercase, compared case-insensitively) followed by a word boundary, i.e. 
+ * the end of the string or a character that isn't alphanumeric or '_'. 
+ * Otherwise it returns 0.
+ */
+
+static int keyword_at(const char *s, const char *kw)
+{
+	const unsigned char *p = (const unsigned char *)s;
+
+	assert(s);
+	assert(kw);
+
+	for (; *kw; p++, kw++) {
+		if (!*p || tolower(*p) != (unsigned char)*kw)
+			return 0;
+	}
+
+	return !*p || !(isalnum(*p) || *p == '_');
+}
+
+/*
+ * find_directive() - Looks for a TAP directive in the description `s`, using 
+ * the same rule as TAP::Parser: The first `#` not preceded by a `\` that 
+ * escapes it, followed by optional whitespace and "SKIP" or "TODO" (any case) 
+ * at a word boundary. Newlines don't count as whitespace here, since they are 
+ * printed as `\n`. If found, the offset of the `#` is stored in `*pos`. 
+ * Returns DIR_NONE, DIR_SKIP or DIR_TODO.
+ */
+
+enum directive { DIR_NONE, DIR_SKIP, DIR_TODO };
+
+static enum directive find_directive(const char *s, size_t *pos)
+{
+	const char *p, *q;
+
+	assert(s);
+	assert(pos);
+
+	for (p = s; *p && *p != '#'; p++) {
+		if (*p == '\\' && p[1])
+			p++;
+	}
+	if (*p != '#')
+		return DIR_NONE;
+	for (q = p + 1; *q && *q != '\n' && isspace((unsigned char)*q); q++)
+		;
+	*pos = (size_t)(p - s);
+	if (keyword_at(q, "skip"))
+		return DIR_SKIP;
+	if (keyword_at(q, "todo"))
+		return DIR_TODO;
+
+	return DIR_NONE;
+}
+
+/*
  * lst_ok_va() - Prints a log line to stdout. If `i` is 0, an "ok" line is 
  * printed, otherwise a "not ok" line is printed. `desc` is the test 
- * description and can use printf sequences.
+ * description and can use printf sequences. In the description, `\` and `#` 
+ * are escaped as `\\` and `\#`. Newlines, TABs and CRs are printed as `\n`, 
+ * `\t` and `\r`. Other bytes below U+0020 and DEL (0x7f) become `\xHH` with 
+ * two lowercase hex digits. Bytes 0x80-0xff are left unchanged.
+ *
+ * If the description contains a TAP directive as described in 
+ * find_directive(), like `# SKIP reason` or `# TODO reason`, the directive is 
+ * printed unescaped, except for newlines. A TODO directive in the description 
+ * makes the test a TODO test.
+ *
+ * If `lst_todo` is non-NULL and the description has no directive, the test is 
+ * a TODO test: " # TODO " and the escaped contents of `lst_todo` are added to 
+ * the line. A directive in the description wins over `lst_todo`, so a SKIP 
+ * test is counted as a normal test.
+ *
+ * A failing TODO test doesn't increase the fail counter, and a TODO test that 
+ * succeeds is counted as a TODO test that passed unexpectedly.
  *
  * Returns 0 if `i` is 0, otherwise it returns 1.
  */
@@ -657,7 +785,10 @@ int lst_ok_va(const int i, const char *file, const int linenum,
               const char *desc, va_list ap)
 {
 	va_list ap_copy;
-	char *s, *s2;
+	char *s, *e_desc, *e_dir = NULL, *e_todo = NULL;
+	enum directive dir;
+	size_t pos = 0;
+	int todo;
 
 	assert(file);
 	assert(*file);
@@ -667,24 +798,39 @@ int lst_ok_va(const int i, const char *file, const int linenum,
 	if (!desc)
 		lst_bail_out("%s(): desc is NULL", __func__); /* gncov */
 
-	printf("%sok %d - %s:%d: ",
-	       (i ? "not " : ""), ++lst_testnum, file, linenum);
 	va_copy(ap_copy, ap);
 	s = lst_allocstr_va(desc, ap_copy);
 	va_end(ap_copy);
 	if (!s)
 		lst_bail_out("lst_allocstr_va() failed: %s", /* gncov */
 		             strerror(errno)); /* gncov */
-	s2 = lst_str_replace(s, "\n", "\\n");
-	if (!s2) {
-		free(s); /* gncov */
-		lst_bail_out("lst_str_replace() failed: %s", /* gncov */
-		             strerror(errno)); /* gncov */
+	dir = find_directive(s, &pos);
+	if (dir != DIR_NONE) {
+		e_dir = lst_str_replace(s + pos, "\n", "\\n");
+		s[pos] = '\0';
 	}
-	puts(s2);
-	free(s2);
+	e_desc = tap_escape(s);
+	if (lst_todo && dir == DIR_NONE)
+		e_todo = tap_escape(lst_todo);
+	if (!e_desc || (dir != DIR_NONE && !e_dir)
+	    || (lst_todo && dir == DIR_NONE && !e_todo))
+		lst_bail_out("%s(): Cannot escape string: %s", /* gncov */
+		             __func__, strerror(errno)); /* gncov */
+	printf("%sok %d - %s:%d: %s%s",
+	       (i ? "not " : ""), ++lst_testnum, file, linenum, e_desc,
+	       e_dir ? e_dir : "");
+	if (e_todo)
+		printf(" # TODO %s", e_todo);
+	todo = e_todo || dir == DIR_TODO;
+	if (todo)
+		todo_passcount += !i;
+	else
+		failcount += !!i;
+	putchar('\n');
+	free(e_todo);
+	free(e_dir);
+	free(e_desc);
 	free(s);
-	failcount += !!i;
 
 	return !!i;
 }
@@ -1273,6 +1419,16 @@ int selftest_failcount(void)
 }
 
 /*
+ * selftest_todo_passcount() - Returns the number of TODO tests that passed 
+ * unexpectedly.
+ */
+
+int selftest_todo_passcount(void)
+{
+	return todo_passcount;
+}
+
+/*
  * print_selftest_footer() - Prints a TAP status report to stdout if `print` is 
  * 1. If `print` is 0, nothing is printed. Returns the number of executed 
  * tests.
@@ -1282,9 +1438,12 @@ int print_selftest_footer(void)
 {
 	printf("1..%d\n", lst_testnum);
 	if (failcount) {
-		lst_diag("Looks like you failed %d test%s of %d.", /* gncov */
-		         failcount, (failcount == 1) ? "" : "s", /* gncov */
-		         lst_testnum);
+		lst_diag("Looks like you failed %d test%s of %d.",
+		         failcount, (failcount == 1) ? "" : "s", lst_testnum);
+	}
+	if (todo_passcount) {
+		lst_diag("%d TODO test%s passed unexpectedly.",
+		         todo_passcount, (todo_passcount == 1) ? "" : "s");
 	}
 
 	return lst_testnum;
@@ -1322,6 +1481,294 @@ static void test_ok_macros(void)
 	           "OK_STRNCMP(\"abcde\", \"abcyz\", 3, ...)");
 	OK_SUCCESS(0, "OK_SUCCESS(0, ...)");
 	OK_TRUE(9 > -4, "OK_TRUE(%d > %d, ...)", 9, -4);
+}
+
+/*
+ * test_todo() - Tests TODO tests with `lst_todo`. The TODO tests are executed 
+ * with stdout redirected to a file, and the test counter and the counter for 
+ * unexpectedly passing TODO tests are restored afterwards. Returns nothing.
+ */
+
+static void test_todo(void)
+{
+	const int fails = failcount, num = lst_testnum,
+	          todo_passes = todo_passcount;
+	const char *orig_todo = lst_todo;
+	int r1, r2, r3, r4, n, numdiff, todo_passdiff;
+	const char *desc = "TODO tests";
+	char *exp;
+
+	lst_diag("Test TODO tests with lst_todo");
+
+	if (lst_init_output_files()) {
+		lst_restore_output_files(); /* gncov */
+		failed_ok("lst_init_output_files()"); /* gncov */
+		return; /* gncov */
+	}
+	lst_todo = "Not implemented yet";
+	n = __LINE__ + 1;
+	r1 = OK_EQUAL(1, 2, "Failing TODO test");
+	r2 = OK_TRUE(1, "Passing TODO test");
+	lst_todo = "Multi\nline";
+	r3 = OK_ERROR("Desc with\nnewline");
+	lst_todo = "Hash # and \\ backslash";
+	OK_ERROR("Desc with # hash and \\ backslash");
+	r4 = OK_TRUE(1, "Skipped in TODO mode # SKIP Not here");
+	lst_todo = orig_todo;
+	lst_restore_output_files();
+	numdiff = lst_testnum - num;
+	todo_passdiff = selftest_todo_passcount() - todo_passes;
+	lst_testnum = num;
+	todo_passcount = todo_passes;
+
+	OK_EQUAL(r1, 1, "%s: Failing TODO test returns 1", desc);
+	OK_EQUAL(r2, 0, "%s: Passing TODO test returns 0", desc);
+	OK_EQUAL(r3, 1, "%s: OK_ERROR() in TODO mode returns 1", desc);
+	OK_EQUAL(failcount, fails, "%s: failcount is unchanged", desc);
+	OK_EQUAL(selftest_failcount(), fails,
+	         "%s: selftest_failcount() is unchanged", desc);
+	OK_EQUAL(r4, 0, "%s: SKIP test in TODO mode returns 0", desc);
+	OK_EQUAL(numdiff, 5, "%s: lst_testnum increased by 5", desc);
+	OK_EQUAL(todo_passdiff, 1,
+	         "%s: selftest_todo_passcount() increased by 1", desc);
+
+	exp = lst_allocstr("not ok %d - %s:%d: Failing TODO test"
+	                   " # TODO Not implemented yet\n"
+	                   "ok %d - %s:%d: Passing TODO test"
+	                   " # TODO Not implemented yet\n"
+	                   "not ok %d - %s:%d: Desc with\\nnewline"
+	                   " # TODO Multi\\nline\n"
+	                   "not ok %d - %s:%d: Desc with \\# hash and"
+	                   " \\\\ backslash"
+	                   " # TODO Hash \\# and \\\\ backslash\n"
+	                   "ok %d - %s:%d: Skipped in TODO mode"
+	                   " # SKIP Not here\n",
+	                   num + 1, __FILE__, n, num + 2, __FILE__, n + 1,
+	                   num + 3, __FILE__, n + 3, num + 4, __FILE__, n + 5,
+	                   num + 5, __FILE__, n + 6);
+	if (!exp) {
+		failed_ok("lst_allocstr()"); /* gncov */
+		return; /* gncov */
+	}
+	verify_output_files(desc, exp, "");
+	free(exp);
+	lst_cleanup_tempdir(__FILE__, __LINE__);
+}
+
+/*
+ * test_tap_escape() - Tests tap_escape(), find_directive() and the escaping 
+ * and directive handling in lst_ok_va(). Returns nothing.
+ */
+
+static void test_tap_escape(void)
+{
+	const char *desc = "TAP escaping";
+	const int fails = failcount;
+	const char *orig_todo = lst_todo;
+	char *p, *exp;
+	int n, num, todo_passes, todo_passdiff;
+
+	lst_diag("Test escaping of TAP descriptions");
+
+#define chk(s, e)  do { \
+	p = tap_escape(s); \
+	OK_STRCMP(no_null(p), (e), "tap_escape(\"%s\")", (s)); \
+	free(p); \
+} while (0)
+
+	// chk("a\x80""b", "a\x80""b");
+	chk("", "");
+	chk("\\#", "\\\\\\#");
+	chk("\\n", "\\\\n");
+	chk("a#b", "a\\#b");
+	chk("a\\b", "a\\\\b");
+	chk("a\fb", "a\\x0cb");
+	chk("a\nb", "a\\nb");
+	chk("a\nb\tc\rd", "a\\nb\\tc\\rd");
+	chk("a\rb", "a\\rb");
+	chk("a\tb", "a\\tb");
+	chk("a\tb\nc", "a\\tb\\nc");
+	chk("a\vb", "a\\x0bb");
+	chk("a\x01""b", "a\\x01b");
+	chk("a\x7f""b", "a\\x7fb");
+	chk("abc", "abc");
+	chk("æ", "æ");
+
+#undef chk
+
+	/*
+	 * The test descriptions use "<H>" instead of '#', otherwise the 
+	 * strings would be directives in the descriptions.
+	 */
+#define chk(str, exp_dir, exp_pos)  do { \
+	size_t chk_pos = 9999; \
+	p = lst_str_replace((str), "#", "<H>"); \
+	if (!p) { \
+		failed_ok("lst_str_replace()"); /* gncov */ \
+		break; /* gncov */ \
+	} \
+	OK_EQUAL(find_directive((str), &chk_pos), (exp_dir), \
+	         "find_directive(\"%s\")", p); \
+	if ((exp_dir) != DIR_NONE) \
+		OK_EQUAL(chk_pos, (size_t)(exp_pos), \
+		         "find_directive(\"%s\"), pos", p); \
+	free(p); \
+} while (0)
+
+	chk("", DIR_NONE, 0);
+	chk("abc", DIR_NONE, 0);
+
+	chk("#skip", DIR_SKIP, 0);
+	chk("Literal \\# SKIP text", DIR_NONE, 0);
+	chk("a #  SkIp c", DIR_SKIP, 2);
+	chk("a # \t \v\f\rSKIP", DIR_SKIP, 2);
+	chk("a # b # SKIP c", DIR_NONE, 0);
+	chk("a #SKIP-x", DIR_SKIP, 2);
+	chk("a #SKIP\nx", DIR_SKIP, 2);
+	chk("a #\nSKIP", DIR_NONE, 0);
+	chk("a #\tSKIP c", DIR_SKIP, 2);
+	chk("a \\# b # SKIP c", DIR_SKIP, 7);
+	chk("a \\\\# SKIP c", DIR_SKIP, 4);
+	chk("abc # SKIP reason", DIR_SKIP, 4);
+	chk("abc # SKIP", DIR_SKIP, 4);
+	chk("abc # ski", DIR_NONE, 0);
+	chk("abc # skip9", DIR_NONE, 0);
+	chk("abc # skip_x", DIR_NONE, 0);
+	chk("abc #skipped", DIR_NONE, 0);
+
+	chk("abc # TODO x", DIR_TODO, 4);
+	chk("abc # TODOs", DIR_NONE, 0);
+	chk("abc # todo", DIR_TODO, 4);
+
+	chk("ends with \\", DIR_NONE, 0);
+
+#undef chk
+
+	if (lst_init_output_files()) {
+		lst_restore_output_files(); /* gncov */
+		failed_ok("lst_init_output_files()"); /* gncov */
+		return; /* gncov */
+	}
+	num = lst_testnum;
+	todo_passes = todo_passcount;
+	lst_todo = NULL;
+	n = __LINE__ + 1;
+	OK_TRUE(1, "Hash # in desc");
+	OK_TRUE(1, "Skipped test # SKIP Reason with #");
+	OK_TRUE(1, "Lowercase #skip directive");
+	OK_TRUE(1, "Literal \\# SKIP text");
+	OK_TRUE(1, "Not skipped #skipped");
+	OK_TRUE(1, "Tab #\tSKIP");
+	OK_ERROR("Own directive # TODO Reason");
+	OK_TRUE(1, "Passing own directive # todo");
+	lst_todo = "Ignored";
+	OK_ERROR("Own directive with lst_todo # TODO Wins");
+	lst_todo = orig_todo;
+	lst_restore_output_files();
+	lst_testnum = num;
+	todo_passdiff = todo_passcount - todo_passes;
+	todo_passcount = todo_passes;
+	OK_EQUAL(failcount, fails,
+	         "%s: Own TODO directive isn't a failure", desc);
+	OK_EQUAL(todo_passdiff, 1,
+	         "%s: Own TODO directive passed unexpectedly", desc);
+
+	exp = lst_allocstr("ok %d - %s:%d: Hash \\# in desc\n"
+	                   "ok %d - %s:%d: Skipped test # SKIP Reason with #\n"
+	                   "ok %d - %s:%d: Lowercase #skip directive\n"
+	                   "ok %d - %s:%d: Literal \\\\\\# SKIP text\n"
+	                   "ok %d - %s:%d: Not skipped \\#skipped\n"
+	                   "ok %d - %s:%d: Tab #\tSKIP\n"
+	                   "not ok %d - %s:%d: Own directive # TODO Reason\n"
+	                   "ok %d - %s:%d: Passing own directive # todo\n"
+	                   "not ok %d - %s:%d: Own directive with lst_todo"
+	                   " # TODO Wins\n",
+	                   num + 1, __FILE__, n, num + 2, __FILE__, n + 1,
+	                   num + 3, __FILE__, n + 2, num + 4, __FILE__, n + 3,
+	                   num + 5, __FILE__, n + 4, num + 6, __FILE__, n + 5,
+	                   num + 7, __FILE__, n + 6, num + 8, __FILE__, n + 7,
+	                   num + 9, __FILE__, n + 9);
+	if (!exp) {
+		failed_ok("lst_allocstr()"); /* gncov */
+		return; /* gncov */
+	}
+	verify_output_files(desc, exp, "");
+	free(exp);
+	lst_cleanup_tempdir(__FILE__, __LINE__);
+}
+
+/*
+ * chk_footer() - Runs print_selftest_footer() with stdout redirected to a 
+ * file, with the fail counter set to `fails` and the counter for TODO tests 
+ * that passed unexpectedly set to `todo_passes`. Verifies that the output is 
+ * `exp` after the plan line, with "@N@" replaced with the number of executed 
+ * tests, and restores the counters. Returns nothing.
+ */
+
+static void chk_footer(const char *file, const int linenum, const int fails,
+                       const int todo_passes, const char *exp)
+{
+	const int orig_fails = failcount, orig_todo_passes = todo_passcount,
+	          num = lst_testnum;
+	char *e, *e2, *e3;
+	int res;
+
+	if (lst_init_output_files()) {
+		lst_restore_output_files(); /* gncov */
+		failed_ok("lst_init_output_files()"); /* gncov */
+		return; /* gncov */
+	}
+	failcount = fails;
+	todo_passcount = todo_passes;
+	res = print_selftest_footer();
+	failcount = orig_fails;
+	todo_passcount = orig_todo_passes;
+	lst_restore_output_files();
+
+	OK_EQUAL_L(res, num, file, linenum,
+	           "print_selftest_footer(), %d/%d, retval", fails,
+	           todo_passes);
+	e = lst_allocstr("1..%d\n%s", num, exp);
+	e2 = lst_allocstr("%d", num);
+	if (!e || !e2) {
+		failed_ok("lst_allocstr()"); /* gncov */
+		free(e2); /* gncov */
+		free(e); /* gncov */
+		return; /* gncov */
+	}
+	e3 = lst_str_replace(e, "@N@", e2);
+	free(e2);
+	free(e);
+	if (!e3) {
+		failed_ok("lst_str_replace()"); /* gncov */
+		return; /* gncov */
+	}
+	verify_output_files_func(file, linenum, "print_selftest_footer()",
+	                         e3, "");
+	free(e3);
+	lst_cleanup_tempdir(file, linenum);
+}
+
+/*
+ * test_print_selftest_footer() - Tests print_selftest_footer(). Returns 
+ * nothing.
+ */
+
+static void test_print_selftest_footer(void)
+{
+	lst_diag("Test print_selftest_footer()");
+	chk_footer(__FILE__, __LINE__, 0, 0, "");
+	chk_footer(__FILE__, __LINE__, 1, 0,
+	           "# Looks like you failed 1 test of @N@.\n");
+	chk_footer(__FILE__, __LINE__, 0, 1,
+	           "# 1 TODO test passed unexpectedly.\n");
+	chk_footer(__FILE__, __LINE__, 0, 2,
+	           "# 2 TODO tests passed unexpectedly.\n");
+	chk_footer(__FILE__, __LINE__, 1, 3,
+	           "# Looks like you failed 1 test of @N@.\n"
+	           "# 3 TODO tests passed unexpectedly.\n");
+	chk_footer(__FILE__, __LINE__, 2, 0,
+	           "# Looks like you failed 2 tests of @N@.\n");
 }
 
 /*
@@ -2026,6 +2473,71 @@ cleanup:
 	lst_cleanup_tempdir(__FILE__, __LINE__);
 }
 
+/*
+ * lst_chk_lo() - Used by test_lst_ok(). Verifies that the description in 
+ * `desc_in` sent to lst_ok() is escaped properly and is equal to `desc_out`. 
+ * Returns nothing.
+ */
+
+static void lst_chk_lo(const char *file, const int linenum,
+                       const char *desc_in, const char *desc_out,
+                       const char *desc)
+{
+	char *outp;
+	int testnum, lnum, res;
+
+	assert(file);
+	assert(*file);
+	assert(desc_in);
+	assert(desc_out);
+	assert(desc);
+	assert(*desc);
+
+	if (lst_init_output_files()) {
+		lst_restore_output_files(); /* gncov */
+		failed_ok("lst_init_output_files()"); /* gncov */
+		return; /* gncov */
+	}
+	testnum = lst_testnum;
+	lnum = __LINE__ + 1;
+	res = lst_ok(0, __FILE__, lnum, "%s", desc_in);
+	fflush(stdout);
+	lst_restore_output_files();
+	lst_testnum = testnum;
+	OK_EQUAL_L(res, 0, file, linenum, "%s (retval)", desc);
+	outp = lst_allocstr("ok %d - %s:%d: %s\n",
+	                    testnum + 1, __FILE__, lnum, desc_out);
+	if (!outp) {
+		failed_ok("lst_allocstr()"); /* gncov */
+		goto cleanup; /* gncov */
+	}
+	verify_output_files_func(file, linenum, desc, outp, "");
+
+cleanup:
+	free(outp);
+	lst_cleanup_tempdir(file, linenum);
+}
+
+/*
+ * test_lst_ok() - Tests that newline and TAB characters in the description to 
+ * lst_ok() are printed as `\n` and `\t`. Returns nothing.
+ */
+
+static void test_lst_ok(void)
+{
+	lst_diag("Test escaping of the lst_ok() description");
+
+#define lst_chk_lo(got, exp, desc)  \
+        lst_chk_lo(__FILE__, __LINE__, (got), (exp), (desc))
+
+	lst_chk_lo("\n", "\\n", "Single newline");
+	lst_chk_lo("\t", "\\t", "Single tab");
+	lst_chk_lo("a", "a", "Single letter");
+	lst_chk_lo("a\tb\nc\t", "a\\tb\\nc\\t", "Text with \\t and \\n");
+
+#undef lst_chk_lo
+}
+
 /******************************************************************************
               Test the executable file with a temporary directory
 ******************************************************************************/
@@ -2098,6 +2610,10 @@ static void functests_with_tempdir(void)
 	test_lst_file_exists();
 	test_lst_read_from_file();
 	test_lst_re_check();
+	test_lst_ok();
+	test_tap_escape();
+	test_todo();
+	test_print_selftest_footer();
 
 	result = rmdir(LST_TMPDIR);
 	OK_SUCCESS(result, "rmdir " LST_TMPDIR " after function tests");
